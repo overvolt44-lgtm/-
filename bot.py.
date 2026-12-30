@@ -1,0 +1,91 @@
+import asyncio
+import json
+import os
+import socket
+from pathlib import Path
+
+from aiogram import Bot, Dispatcher, F
+from aiogram.filters import CommandStart
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.types import FSInputFile, Message
+
+BOT_TOKEN = os.getenv("BOT_TOKEN", "ВСТАВЬ_ТОКЕН")
+OUT_DIR = Path("configs")
+OUT_DIR.mkdir(exist_ok=True)
+
+bot = Bot(token=BOT_TOKEN)
+dp = Dispatcher()
+
+
+class Form(StatesGroup):
+    server = State()
+    name = State()
+    owner = State()
+    tg_link = State()
+
+
+def check_port(addr: str) -> bool:
+    if ":" not in addr:
+        return False
+    host, port_s = addr.rsplit(":", 1)
+    if not port_s.isdigit():
+        return False
+    try:
+        with socket.create_connection((host.strip(), int(port_s)), timeout=3):
+            return True
+    except OSError:
+        return False
+
+
+@dp.message(CommandStart())
+async def start(message: Message, state: FSMContext):
+    await state.clear()
+    await state.set_state(Form.server)
+    await message.answer("Шаг 1/4. Введи IP:порт сервера (например, 91.219.149.29:1692):")
+
+
+@dp.message(Form.server)
+async def get_server(message: Message, state: FSMContext):
+    addr = message.text.strip()
+    ok = check_port(addr)
+    await state.update_data(server=addr, port_open=ok)
+    await state.set_state(Form.name)
+    status = "порт открыт" if ok else "порт не отвечает (сохраню всё равно)"
+    await message.answer(f"Принято ({status}). Шаг 2/4. Введи название проекта:")
+
+
+@dp.message(Form.name)
+async def get_name(message: Message, state: FSMContext):
+    await state.update_data(name=message.text.strip()[:22])
+    await state.set_state(Form.owner)
+    await message.answer("Шаг 3/4. Введи ник владельца (для выдачи прав):")
+
+
+@dp.message(Form.owner)
+async def get_owner(message: Message, state: FSMContext):
+    await state.update_data(owner=message.text.strip())
+    await state.set_state(Form.tg_link)
+    await message.answer("Шаг 4/4. Введи ссылку на Telegram (или `-` если не нужно):")
+
+
+@dp.message(Form.tg_link)
+async def get_tg(message: Message, state: FSMContext):
+    data = await state.update_data(tg_link=message.text.strip())
+    await state.clear()
+
+    file_path = OUT_DIR / f"config_{message.from_user.id}.json"
+    file_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    await message.answer_document(
+        FSInputFile(file_path),
+        caption="Готово, конфиг сохранён. Дальше его нужно подключить к твоему серверу/сборщику.",
+    )
+
+
+async def main():
+    await dp.start_polling(bot)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
